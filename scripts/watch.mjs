@@ -290,9 +290,9 @@ async function postNtfy(event, { index = 1, total = 1 } = {}) {
 
 async function postNtfyError(err) {
   if (!NTFY_URL) return;
-  // Throttle scheduled error alerts to ~once/hour so a brief outage doesn't spam.
-  const isManual = process.env.GITHUB_EVENT_NAME === 'workflow_dispatch';
-  if (!isManual && new Date().getUTCMinutes() >= 5) return;
+  // Throttle error alerts to once/hour (works for both schedule and external workflow_dispatch crons).
+  const isDebugRun = process.argv.includes('--inspect') || process.argv.includes('--test-ntfy') || process.argv.includes('--test-alert');
+  if (!isDebugRun && new Date().getUTCMinutes() >= 2) return;
   const runUrl = REPO ? `https://github.com/${REPO}/actions` : '';
   try {
     await postNtfyMessage({
