@@ -21,6 +21,8 @@ const TOKEN = process.env.GITHUB_TOKEN;
 const LABEL = 'ticket-alert';
 const NOTIFY_USER = process.env.NOTIFY_USER || (REPO || '').split('/')[0];
 const DISCORD_WEBHOOK = process.env.DISCORD_WEBHOOK_URL || '';
+const NTFY_URL = process.env.NTFY_URL || '';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 const wallDate = s => s.showtime.slice(0, 10);
 const wallTime = s => s.showtime.slice(11, 16);
@@ -242,6 +244,70 @@ async function postDiscord(event) {
   }
 }
 
+async function postNtfyMessage({ title, body, priority = 'urgent', tags = 'rotating_light,ticket', click = '', actions = '' }) {
+  if (!NTFY_URL) return false;
+  const headers = {
+    'Title': title,
+    'Priority': priority,
+    'Tags': tags
+  };
+  if (click) headers['Click'] = click;
+  if (actions) headers['Actions'] = actions;
+  const r = await fetch(NTFY_URL, { method: 'POST', headers, body });
+  if (!r.ok) throw new Error('ntfy HTTP ' + r.status);
+  return true;
+}
+
+async function postNtfy(event, { index = 1, total = 1 } = {}) {
+  if (!NTFY_URL) return;
+  const { watch, hits, bookUrl } = event;
+  const dateSummary = hits.length === 1
+    ? hits[0].date
+    : `${hits[0].date}..${hits[hits.length - 1].date} (${hits.length} days)`;
+  const checker = appLink(watch);
+  const actions = [
+    bookUrl ? `view, Book on Kinepolis, ${bookUrl}, clear=true` : null,
+    checker ? `view, Open Checker, ${checker}` : null
+  ].filter(Boolean).join('; ');
+  const body = hits.map(h =>
+    `${h.date} — ${h.cinemas.join(', ')}: ${h.times.join(', ')}`
+  ).join('\n') + (bookUrl ? `\n\n${bookUrl}` : '');
+  const suffix = total > 1 ? ` [${index}/${total}]` : '';
+  try {
+    await postNtfyMessage({
+      title: `Dune 70mm Brussel OPEN: ${dateSummary}${suffix}`,
+      body,
+      priority: 'urgent',
+      tags: 'rotating_light,ticket',
+      click: bookUrl || checker,
+      actions
+    });
+    console.log(`  sent ntfy alert${suffix}`);
+  } catch (e) {
+    console.warn(`ntfy post failed${suffix}: ${e.message}`);
+  }
+}
+
+async function postNtfyError(err) {
+  if (!NTFY_URL) return;
+  // Throttle scheduled error alerts to ~once/hour so a brief outage doesn't spam.
+  const isManual = process.env.GITHUB_EVENT_NAME === 'workflow_dispatch';
+  if (!isManual && new Date().getUTCMinutes() >= 5) return;
+  const runUrl = REPO ? `https://github.com/${REPO}/actions` : '';
+  try {
+    await postNtfyMessage({
+      title: 'Dune 70mm Tracker Error',
+      body: `Watcher failed to check Kinepolis:\n${err.message || err}`,
+      priority: 'high',
+      tags: 'warning',
+      click: runUrl,
+      actions: runUrl ? `view, View Actions, ${runUrl}` : ''
+    });
+  } catch (e) {
+    console.warn('ntfy error alert failed: ' + e.message);
+  }
+}
+
 function normalizeKnown(known) {
   return Object.fromEntries(Object.entries(known || {}).map(([date, v]) =>
     [date, typeof v === 'string' ? { seen: v, alerted: v } : v]));
@@ -261,18 +327,24 @@ export async function main() {
   const inspect = process.argv.includes('--inspect');
   const testAlert = process.argv.includes('--test-alert');
   const testDiscord = process.argv.includes('--test-discord');
+  const testNtfy = process.argv.includes('--test-ntfy');
 
-  if (testDiscord || testAlert) {
+  if (testDiscord || testAlert || testNtfy) {
     const sampleWatch = { name: 'TEST · Dune: Part Three · IMAX 70mm · Kinepolis Brussel', movie: 'HO00013472', format: '70mm', cinema: 'KBRU' };
     const sampleHit = {
       date: '2027-01-16',
-      times: ['19:30'],
+      times: ['12:00', '15:15', '18:30', '21:45'],
       cinemas: ['Kinepolis Brussel'],
       discoveredAt: new Date().toISOString()
     };
-    const event = buildAlertEvent(sampleWatch, 'TEST', [sampleHit], 'https://kinepolis.be/nl/films/dune-part-three');
+    const bookUrl = 'https://kinepolis.be/nl/movies/detail/36318/HO00013472/0/dune-part-three';
+    const event = buildAlertEvent(sampleWatch, 'TEST', [sampleHit], bookUrl);
     if (testAlert) await postGitHubIssue(event);
-    await postDiscord(event);
+    if (testAlert || testDiscord) await postDiscord(event);
+    if (testAlert || testNtfy) {
+      if (!NTFY_URL) throw new Error('NTFY_URL secret is not configured');
+      await postNtfy(event, { index: 1, total: 1 });
+    }
     console.log('posted test alert');
     return;
   }
@@ -320,9 +392,16 @@ export async function main() {
       if (dryRun) {
         console.log(`  [dry-run] would open: ${issueTitle(event)}`);
       } else {
+        await postNtfy(event, { index: 1, total: 3 });
         await postGitHubIssue(event);
         opened++;
         await postDiscord(event);
+        if (NTFY_URL) {
+          await sleep(10000);
+          await postNtfy(event, { index: 2, total: 3 });
+          await sleep(10000);
+          await postNtfy(event, { index: 3, total: 3 });
+        }
       }
     }
   }
@@ -332,5 +411,9 @@ export async function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main().catch(e => { console.error(e); process.exit(1); });
+  main().catch(async e => {
+    console.error(e);
+    await postNtfyError(e);
+    process.exit(1);
+  });
 }

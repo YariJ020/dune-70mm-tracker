@@ -15,7 +15,11 @@ on:
         type: boolean
         default: false
       test_alert:
-        description: 'Open a test alert issue (and Discord ping if configured)'
+        description: 'Open a test alert issue (+ ntfy/Discord if configured)'
+        type: boolean
+        default: false
+      test_ntfy:
+        description: 'Send a test urgent ntfy push notification only'
         type: boolean
         default: false
 
@@ -42,15 +46,17 @@ jobs:
           if [ "${{ inputs.dry_run }}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
           if [ "${{ inputs.inspect }}" = "true" ]; then ARGS="$ARGS --inspect"; fi
           if [ "${{ inputs.test_alert }}" = "true" ]; then ARGS="$ARGS --test-alert"; fi
+          if [ "${{ inputs.test_ntfy }}" = "true" ]; then ARGS="$ARGS --test-ntfy"; fi
           node scripts/watch.mjs $ARGS
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APP_URL: ${{ vars.APP_URL }}
           NOTIFY_USER: ${{ vars.NOTIFY_USER }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          NTFY_URL: ${{ secrets.NTFY_URL }}
 
       - name: Persist watch state
-        if: ${{ inputs.dry_run != true && inputs.test_alert != true }}
+        if: ${{ inputs.dry_run != true && inputs.test_alert != true && inputs.test_ntfy != true }}
         run: |
           if [ -z "$(git status --porcelain -- .watch-state.json)" ]; then
             echo "state unchanged"
