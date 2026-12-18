@@ -352,10 +352,29 @@ export async function main() {
   const watches = await readJson(WATCH_FILE, []);
   const state = await readJson(STATE_FILE, {});
   const now = new Date().toISOString();
-  const next = {};
+  const isDebugRun = inspect || dryRun;
+
+  let prog;
+  try {
+    prog = await fetchProgrammation();
+  } catch (err) {
+    const lastOkMs = state._lastOk ? Date.parse(state._lastOk) : 0;
+    const ageMin = lastOkMs ? (Date.now() - lastOkMs) / 60000 : Infinity;
+    // Some GitHub Actions runner IPs get occasional 403s from Kinepolis while
+    // other runners succeed minutes later. Suppress noisy failure emails unless
+    // we have gone 90+ minutes without any successful check.
+    if (!isDebugRun && lastOkMs && ageMin < 90) {
+      console.warn(`::warning::Transient Kinepolis error (${err.message}); last successful check was ${Math.round(ageMin)}m ago — skipping this run.`);
+      return;
+    }
+    throw err;
+  }
+
+  const prevLastOk = state._lastOk || null;
+  const refreshHeartbeat = !prevLastOk || (Date.now() - Date.parse(prevLastOk)) >= 60 * 60 * 1000;
+  const next = { _lastOk: refreshHeartbeat ? now : prevLastOk };
   let opened = 0;
 
-  const prog = await fetchProgrammation();
   const filmsMap = getFilmsMap(prog);
   if (inspect) inspectProgrammation(prog);
 
